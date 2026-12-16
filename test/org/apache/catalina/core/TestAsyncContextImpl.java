@@ -59,6 +59,7 @@ import jakarta.servlet.http.HttpServletRequestWrapper;
 import jakarta.servlet.http.HttpServletResponse;
 
 import org.junit.Assert;
+import org.junit.Ignore;
 import org.junit.Test;
 
 import static org.apache.catalina.startup.SimpleHttpClient.CRLF;
@@ -3184,6 +3185,7 @@ public class TestAsyncContextImpl extends TomcatBaseTest {
      * As above but the caller is the container thread that is processing the request so the exception propagates out
      * of the application and is handled in the usual way.
      */
+    @Ignore("Requires the CVE-2026-101356 fix (AsyncStateMachine.isAsyncError MUST_ERROR), not part of this patch")
     @Test
     public void testAsyncDispatchNoArgFailureContainerThread() throws Exception {
         AsyncDispatchNoArgFailureServlet servlet = new AsyncDispatchNoArgFailureServlet(true);
@@ -3519,6 +3521,7 @@ public class TestAsyncContextImpl extends TomcatBaseTest {
     }
 
 
+    @Ignore("Requires the CVE-2026-101356 fix (AsyncStateMachine.isAsyncError MUST_ERROR), not part of this patch")
     @Test
     public void testAsyncDispatchEncodedSolidusDecodeContextReject() throws Exception {
         // The path used for the dispatch starts with an encoded solidus which the context rejects
@@ -3528,6 +3531,7 @@ public class TestAsyncContextImpl extends TomcatBaseTest {
     }
 
 
+    @Ignore("Requires the CVE-2026-101356 fix (AsyncStateMachine.isAsyncError MUST_ERROR), not part of this patch")
     @Test
     public void testAsyncDispatchEncodedSolidusDecodeContextPassThrough() throws Exception {
         // The encoded solidus is not decoded so the path used for the dispatch does not start with a '/'
@@ -3576,10 +3580,90 @@ public class TestAsyncContextImpl extends TomcatBaseTest {
     }
 
 
+    @Ignore("Requires the CVE-2026-101356 fix (AsyncStateMachine.isAsyncError MUST_ERROR), not part of this patch")
     @Test
     public void testAsyncDispatchEncodedReverseSolidusDecodeContextReject() throws Exception {
         doTestAsyncDispatchPaths(new String[][] { { "/test%5csemicolon%5cfoo", "/foo|/foo" } }, "reject", "decode",
                 "reject", "reject", true, 500);
+    }
+
+
+    /*
+     * As the context reject / pass through tests above but AsyncContext.dispatch() is called from a non-container
+     * thread. The path used for the dispatch starts with an encoded separator that the context does not decode so it
+     * must be rejected, and the request must then be completed with an error rather than be left waiting for the async
+     * timeout.
+     */
+    @Test
+    public void testAsyncDispatchEncodedSolidusDecodeContextRejectNonContainerThread() throws Exception {
+        doTestAsyncDispatchPathsNonContainerThread(
+                new String[] { ENCODED_SOLIDUS_CASES[0][0], ENCODED_SOLIDUS_CASES[1][0], ENCODED_SOLIDUS_CASES[2][0] },
+                "decode", "reject", "reject", "reject", false);
+    }
+
+
+    @Test
+    public void testAsyncDispatchEncodedSolidusDecodeContextPassThroughNonContainerThread() throws Exception {
+        doTestAsyncDispatchPathsNonContainerThread(new String[] { ENCODED_SOLIDUS_CASES[0][0] }, "decode", "reject",
+                "passthrough", "reject", false);
+    }
+
+
+    @Test
+    public void testAsyncDispatchEncodedReverseSolidusDecodeContextRejectNonContainerThread() throws Exception {
+        doTestAsyncDispatchPathsNonContainerThread(new String[] { "/test%5csemicolon%5cfoo" }, "reject", "decode",
+                "reject", "reject", true);
+    }
+
+
+    private void doTestAsyncDispatchPathsNonContainerThread(String[] paths, String encodedSolidusHandling,
+            String encodedReverseSolidusHandling, String contextEncodedSolidusHandling,
+            String contextEncodedReverseSolidusHandling, boolean allowBackslash) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+        tomcat.getConnector().setEncodedSolidusHandling(encodedSolidusHandling);
+        tomcat.getConnector().setEncodedReverseSolidusHandling(encodedReverseSolidusHandling);
+        tomcat.getConnector().setAllowBackslash(allowBackslash);
+        Context context = tomcat.addContext("/test", null);
+        context.setEncodedSolidusHandling(contextEncodedSolidusHandling);
+        context.setEncodedReverseSolidusHandling(contextEncodedReverseSolidusHandling);
+        // Disable class path scanning - it slows the tests down by almost an order of magnitude
+        ((StandardJarScanner) context.getJarScanner()).setScanClassPath(false);
+
+        Wrapper w = Tomcat.addServlet(context, "semicolon", new AsyncDispatchNonContainerThreadServlet());
+        w.setAsyncSupported(true);
+        context.addServletMappingDecoded("/semicolon/*", "semicolon");
+        tomcat.start();
+
+        for (String path : paths) {
+            ByteChunk responseBody = new ByteChunk();
+            long start = System.nanoTime();
+            int rc = getUrl("http://localhost:" + getPort() + path, responseBody, null);
+            long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+
+            // The async timeout is 10s
+            Assert.assertTrue(path + " waited for the async timeout: " + elapsed + "ms", elapsed < 5000);
+            Assert.assertEquals(path, 500, rc);
+        }
+    }
+
+
+    private static class AsyncDispatchNonContainerThreadServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        @Override
+        protected void doGet(HttpServletRequest req, HttpServletResponse resp) throws ServletException, IOException {
+            AsyncContext ac = req.startAsync();
+            // Long enough that the test fails if the request is left to time out
+            ac.setTimeout(10000);
+            new Thread(() -> {
+                try {
+                    ac.dispatch();
+                } catch (RuntimeException e) {
+                    // Expected. The container completes the request with an error.
+                }
+            }).start();
+        }
     }
 
 

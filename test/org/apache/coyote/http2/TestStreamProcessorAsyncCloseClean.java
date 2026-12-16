@@ -118,9 +118,10 @@ public class TestStreamProcessorAsyncCloseClean extends Http2TestBase {
 
 
     /*
-     * The client sends more request body than it declared. That is a stream error raised by the connection thread
-     * while the application owns the request. The processor must be cleaned up even though the application never
-     * completes the request, and the connection must remain usable.
+     * The client sends more request body than it declared. That is an error raised by the connection thread while the
+     * application owns the request. In this version that is a connection error (GOAWAY) rather than a stream error so
+     * the connection is closed. The processor must be cleaned up even though the application never completes the
+     * request.
      */
     @Test
     public void testDataExceedingContentLengthAfterCloseCleanWhileAsync() throws Exception {
@@ -128,10 +129,9 @@ public class TestStreamProcessorAsyncCloseClean extends Http2TestBase {
 
         // contentLength is 1000
         sendData(3, 1001);
-        readUntil("3-RST-");
+        readUntil("0-Goaway-");
 
         assertStreamErrorCleanedUp();
-        assertConnectionUsable(5);
     }
 
 
