@@ -171,6 +171,23 @@ public class TestOcspIntegration extends TomcatBaseTest {
     }
 
     @Test
+    public void testOcspInvalidSignature_ServerVerifiesClientCertificateOnly() throws Exception {
+        Assume.assumeFalse("BoringSSL does not support OCSP in a compatible way",
+                TesterSupport.isOpenSSLVariant(sslImplementationName, OpenSSLStatus.Name.BORINGSSL));
+        // A "good" OCSP response for the client certificate that has been modified after it was signed
+        byte[] ocspResponse = invalidateSignature(
+                Files.readAllBytes(new File(getPath(OCSP_CLIENT_CERT_GOOD_RESPONSE)).toPath()));
+        testOCSPWithClientResponder(ocspResponse, () -> {
+            try {
+                testOCSP(OCSP_SERVER_CERT_GOOD_RESPONSE, true, false);
+                Assert.fail("Handshake did not fail with an OCSP response that has an invalid signature");
+            } catch (IOException expected) {
+                // The client certificate must be rejected
+            }
+        });
+    }
+
+    @Test
     public void testOcsp_NoVerification() throws Exception {
         testOCSPWithClientResponder(OCSP_CLIENT_CERT_REVOKED_RESPONSE, () -> Assert
                 .assertEquals(HttpServletResponse.SC_OK, testOCSP(OCSP_SERVER_CERT_REVOKED_RESPONSE, false, false)));
@@ -202,14 +219,37 @@ public class TestOcspIntegration extends TomcatBaseTest {
 
     private void testOCSPWithClientResponder(String clientResponsePath, TestOCSPAction testOCSPAction)
             throws Exception {
+        testOCSPWithClientResponder(Files.readAllBytes(new File(getPath(clientResponsePath)).toPath()),
+                testOCSPAction);
+    }
+
+    private void testOCSPWithClientResponder(byte[] clientResponse, TestOCSPAction testOCSPAction)
+            throws Exception {
         final int ocspResponderPortForClient = 8889;
         Assume.assumeTrue("Port " + ocspResponderPortForClient + " is not available.",
                 isPortAvailable(ocspResponderPortForClient));
-        try (FakeOcspResponder fakeOcspResponder = new FakeOcspResponder(
-                Files.readAllBytes(new File(getPath(clientResponsePath)).toPath()), ocspResponderPortForClient)) {
+        try (FakeOcspResponder fakeOcspResponder = new FakeOcspResponder(clientResponse, ocspResponderPortForClient)) {
             fakeOcspResponder.start();
             testOCSPAction.execute();
         }
+    }
+
+    /*
+     * Modifies the producedAt field (the first GeneralizedTime) of the signed ResponseData so the response can still be
+     * parsed but its signature is no longer valid.
+     */
+    private static byte[] invalidateSignature(byte[] ocspResponse) {
+        byte[] result = ocspResponse.clone();
+        for (int i = 0; i < result.length - 16; i++) {
+            // GeneralizedTime tag, length 15 (YYYYMMDDHHMMSSZ)
+            if (result[i] == 0x18 && result[i + 1] == 0x0F && result[i + 16] == 'Z') {
+                // Second digit of the seconds
+                int pos = i + 15;
+                result[pos] = (byte) (result[pos] == '0' ? '1' : '0');
+                return result;
+            }
+        }
+        throw new IllegalStateException("No GeneralizedTime found in OCSP response");
     }
 
     private int testOCSP(String pathToOcspResponse, boolean serverSideVerificationEnabled,
