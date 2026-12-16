@@ -17,6 +17,7 @@
 package org.apache.coyote.http2;
 
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 
 import org.junit.Assert;
 import org.junit.Test;
@@ -62,6 +63,86 @@ public class TestHttp2Section_3_5 extends Http2TestBase {
             // This is expected on some platforms and depends on timing. Once
             // the server closes the connection the client may see an exception
             // when trying to read the GOAWAY frame.
+        }
+    }
+
+
+    @Test
+    public void testConnectionPrefaceOversizedFrame() throws Exception {
+        enableHttp2();
+        configureAndStartWebApplication();
+        openClientConnection();
+        doHttpUpgrade();
+
+        // Server settings
+        parser.readFrame();
+        Assert.assertEquals("0-Settings-[3]-[200]\n" + "0-Settings-End\n", output.getTrace());
+        output.clearTrace();
+
+        // Valid start of the client preface followed by a frame that is both
+        // of the wrong type (the preface must be completed by a settings
+        // frame) and larger than the maximum permitted frame size.
+        int payloadSize = ConnectionSettingsBase.DEFAULT_MAX_FRAME_SIZE + 1;
+        byte[] frame = new byte[9 + payloadSize];
+        // Header
+        // Length
+        ByteUtil.setThreeBytes(frame, 0, payloadSize);
+        // Type
+        frame[3] = FrameType.PING.getIdByte();
+        // No flags
+        // Stream 0
+        // Payload (all zero)
+        try {
+            os.write(Http2Parser.CLIENT_PREFACE_START);
+            os.write(frame);
+            os.flush();
+        } catch (IOException ignore) {
+            // The server may close the connection before the complete frame
+            // has been written.
+        }
+
+        // The oversized frame must trigger a connection error. It must not
+        // trigger an endless read loop that leaves the connection open.
+        try {
+            parser.readFrame();
+            Assert.assertTrue(output.getTrace(), output.getTrace().startsWith("0-Goaway-[1]-[1]-["));
+        } catch (SocketTimeoutException ste) {
+            Assert.fail("The connection was not closed after an oversized frame was received in place of the " +
+                    "settings frame of the client preface");
+        } catch (IOException ioe) {
+            // Ignore
+            // This is expected on some platforms and depends on timing. Once
+            // the server closes the connection the client may see an exception
+            // when trying to read the GOAWAY frame.
+        }
+    }
+
+
+    @Test
+    public void testConnectionPrefaceOversizedFrameValidation() throws Exception {
+        Http2Parser.Input input = new Http2Parser.Input() {
+
+            @Override
+            public boolean fill(boolean block, byte[] data, int offset, int length) {
+                return false;
+            }
+
+            @Override
+            public int getMaxFrameSize() {
+                return ConnectionSettingsBase.DEFAULT_MAX_FRAME_SIZE;
+            }
+        };
+        Http2Parser http2Parser = new TesterHttp2Parser("-1", input, new TestOutput(true));
+
+        // A frame that is both of an unexpected type and too large must be
+        // rejected with the (more serious) connection error rather than the
+        // stream error for the unexpected type.
+        try {
+            http2Parser.validateFrame(FrameType.SETTINGS, FrameType.PING, 0, 0,
+                    ConnectionSettingsBase.DEFAULT_MAX_FRAME_SIZE + 1);
+            Assert.fail("Oversized frame was not rejected");
+        } catch (ConnectionException ce) {
+            Assert.assertEquals(Http2Error.FRAME_SIZE_ERROR, ce.getError());
         }
     }
 }
