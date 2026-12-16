@@ -582,4 +582,18 @@ public class TestHttp2Section_8_1 extends Http2TestBase {
 
         doInvalidPseudoHeaderTest(headers, "0-Goaway-[3]-[1]-");
     }
+
+
+    @Test
+    public void testAuthorityMissing() throws Exception {
+        // Every request must provide an authority (:authority or host) else the SNI check is never performed
+        http2Connect();
+
+        List<Header> headers = new ArrayList<>(3);
+        headers.add(new Header(":method", Method.GET));
+        headers.add(new Header(":scheme", "http"));
+        headers.add(new Header(":path", "/simple"));
+
+        doInvalidPseudoHeaderTest(headers, "0-Goaway-[3]-[1]-");
+    }
 }
