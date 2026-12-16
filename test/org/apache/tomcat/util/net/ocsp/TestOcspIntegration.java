@@ -188,6 +188,16 @@ public class TestOcspIntegration extends TomcatBaseTest {
     }
 
     @Test
+    public void testOcspTryLater_ServerVerifiesClientCertificateOnly() throws Exception {
+        Assume.assumeFalse("BoringSSL does not support OCSP in a compatible way",
+                TesterSupport.isOpenSSLVariant(sslImplementationName, OpenSSLStatus.Name.BORINGSSL));
+        // OCSPResponse with responseStatus tryLater (3). The responder is unavailable so this soft-fails.
+        byte[] ocspResponse = new byte[] { 0x30, 0x03, 0x0A, 0x01, 0x03 };
+        testOCSPWithClientResponder(ocspResponse, () -> Assert.assertEquals(HttpServletResponse.SC_OK,
+                testOCSP(OCSP_SERVER_CERT_GOOD_RESPONSE, true, false)));
+    }
+
+    @Test
     public void testOcsp_NoVerification() throws Exception {
         testOCSPWithClientResponder(OCSP_CLIENT_CERT_REVOKED_RESPONSE, () -> Assert
                 .assertEquals(HttpServletResponse.SC_OK, testOCSP(OCSP_SERVER_CERT_REVOKED_RESPONSE, false, false)));
