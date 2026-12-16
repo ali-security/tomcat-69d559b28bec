@@ -35,6 +35,7 @@ import org.junit.Test;
 
 import static org.apache.catalina.startup.SimpleHttpClient.CRLF;
 import org.apache.catalina.Context;
+import org.apache.catalina.WebResourceRoot;
 import org.apache.catalina.Wrapper;
 import org.apache.catalina.servlets.WebdavServlet.PropertyStore;
 import org.apache.catalina.servlets.WebdavServlet.ProppatchOperation;
@@ -42,6 +43,7 @@ import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.catalina.util.XMLWriter;
+import org.apache.catalina.webresources.StandardRoot;
 import org.apache.tomcat.util.buf.ByteChunk;
 import org.apache.tomcat.websocket.server.WsContextListener;
 import org.w3c.dom.Node;
@@ -1014,6 +1016,97 @@ public class TestWebdavServlet extends TomcatBaseTest {
         client.processRequest(true);
         Assert.assertEquals(HttpServletResponse.SC_FORBIDDEN, client.getStatusCode());
 }
+
+
+    @Test
+    public void testCopySpecialPaths() throws Exception {
+        doTestCopyMoveSpecialPaths("COPY");
+    }
+
+
+    @Test
+    public void testMoveSpecialPaths() throws Exception {
+        doTestCopyMoveSpecialPaths("MOVE");
+    }
+
+
+    /*
+     * A recursive COPY or MOVE of the web application root must not copy the special paths (WEB-INF and META-INF) to a
+     * location where they are no longer protected.
+     */
+    private void doTestCopyMoveSpecialPaths(String method) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        // Create a temp webapp that can be safely written to
+        File tempWebapp = new File(getTemporaryDirectory(), "webdav-copyspecial" + UUID.randomUUID());
+        tempWebapp.deleteOnExit();
+        Assert.assertTrue(new File(tempWebapp, "WEB-INF").mkdirs());
+        Assert.assertTrue(new File(tempWebapp, "META-INF").mkdirs());
+        try (FileWriter fw = new FileWriter(new File(tempWebapp, "WEB-INF/web.xml"))) {
+            fw.write("<web>...</web>");
+        }
+        try (FileWriter fw = new FileWriter(new File(tempWebapp, "META-INF/context.xml"))) {
+            fw.write("<context>...</context>");
+        }
+        try (FileWriter fw = new FileWriter(new File(tempWebapp, "public.txt"))) {
+            fw.write(CONTENT);
+        }
+
+        /*
+         * The destination is below the source (the web application root) so the copy also recurses into the
+         * destination. A file mounted at /target/target stops that recursion after the first level.
+         */
+        File blocker = new File(getTemporaryDirectory(), "webdav-copyspecial-blocker" + UUID.randomUUID());
+        blocker.deleteOnExit();
+        try (FileWriter fw = new FileWriter(blocker)) {
+            fw.write(CONTENT);
+        }
+
+        Context ctxt = tomcat.addContext("", tempWebapp.getAbsolutePath());
+        WebResourceRoot root = new StandardRoot(ctxt);
+        root.createWebResourceSet(WebResourceRoot.ResourceSetType.PRE, "/target/target", blocker.getAbsolutePath(),
+                null, "/");
+        ctxt.setResources(root);
+
+        Wrapper webdavServlet = Tomcat.addServlet(ctxt, "webdav", new WebdavServlet());
+        webdavServlet.addInitParameter("listings", "true");
+        webdavServlet.addInitParameter("readonly", "false");
+        ctxt.addServletMappingDecoded("/*", "webdav");
+        tomcat.start();
+
+        Client client = new Client();
+        client.setPort(getPort());
+
+        // Recursively copy (or move) the web application root
+        // @formatter:off
+        client.setRequest(new String[] {
+                method + " / HTTP/1.1" + CRLF +
+                "Host: localhost:" + getPort() + CRLF +
+                "Destination: http://localhost:" + getPort() + "/target"  + CRLF +
+                "Depth: infinity" + CRLF +
+                "Connection: Close" + CRLF +
+                CRLF
+                });
+        // @formatter:on
+        client.connect();
+        client.processRequest(true);
+        // The only failure is the blocked copy of the destination into itself
+        Assert.assertEquals(WebdavStatus.SC_CONFLICT, client.getStatusCode());
+
+        // The rest of the web application was copied
+        Assert.assertTrue(new File(tempWebapp, "target/public.txt").isFile());
+
+        // The special paths were not copied
+        Assert.assertFalse(new File(tempWebapp, "target/WEB-INF").exists());
+        Assert.assertFalse(new File(tempWebapp, "target/META-INF").exists());
+
+        // and so are not exposed via the destination
+        ByteChunk res = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/target/WEB-INF/web.xml", res, null);
+        Assert.assertEquals(HttpServletResponse.SC_NOT_FOUND, rc);
+        rc = getUrl("http://localhost:" + getPort() + "/target/META-INF/context.xml", res, null);
+        Assert.assertEquals(HttpServletResponse.SC_NOT_FOUND, rc);
+    }
 
 
     @Test
