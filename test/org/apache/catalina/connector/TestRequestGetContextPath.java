@@ -291,6 +291,20 @@ public class TestRequestGetContextPath {
     }
 
 
+    /*
+     * A long run of adjacent slashes must not create a candidate for the context path for each slash. Each candidate is
+     * normalized so that would be (at least) O(n^2). The input is large enough that such an implementation takes far
+     * longer than the timeout.
+     */
+    @Test(timeout = 10000)
+    public void testGetContextPathEncodedLongRunOfSlashes() {
+        String slashes = "/".repeat(200_000);
+        doTestGetContextPathEncoded("/examples", "/x" + slashes + "../examples/async/async0",
+                "/x" + slashes + "../examples");
+        doTestGetContextPathEncoded("/examples", "/examples" + slashes + "async/async0", "/examples");
+    }
+
+
     private static void doTestGetContextPathEncoded(String canonicalContextPath, String requestUri, String expected,
             String encodedSolidusHandling, String encodedReverseSolidusHandling) {
         Connector connector = new Connector();
