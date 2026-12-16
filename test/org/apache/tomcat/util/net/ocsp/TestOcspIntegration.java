@@ -198,6 +198,32 @@ public class TestOcspIntegration extends TomcatBaseTest {
     }
 
     @Test
+    public void testOcspInternalError_ServerVerifiesClientCertificateOnly() throws Exception {
+        Assume.assumeFalse("BoringSSL does not support OCSP in a compatible way",
+                TesterSupport.isOpenSSLVariant(sslImplementationName, OpenSSLStatus.Name.BORINGSSL));
+        // OCSPResponse with responseStatus internalError (2). This is soft-failable.
+        byte[] ocspResponse = new byte[] { 0x30, 0x03, 0x0A, 0x01, 0x02 };
+        testOCSPWithClientResponder(ocspResponse, () -> Assert.assertEquals(HttpServletResponse.SC_OK,
+                testOCSP(OCSP_SERVER_CERT_GOOD_RESPONSE, true, false)));
+    }
+
+    @Test
+    public void testOcspUnauthorized_ServerVerifiesClientCertificateOnly() throws Exception {
+        Assume.assumeFalse("BoringSSL does not support OCSP in a compatible way",
+                TesterSupport.isOpenSSLVariant(sslImplementationName, OpenSSLStatus.Name.BORINGSSL));
+        // OCSPResponse with responseStatus unauthorized (6). This is not soft-failable so the handshake must fail.
+        byte[] ocspResponse = new byte[] { 0x30, 0x03, 0x0A, 0x01, 0x06 };
+        testOCSPWithClientResponder(ocspResponse, () -> {
+            try {
+                testOCSP(OCSP_SERVER_CERT_GOOD_RESPONSE, true, false);
+                Assert.fail("Handshake did not fail with an unauthorized OCSP response");
+            } catch (IOException expected) {
+                // The client certificate must be rejected
+            }
+        });
+    }
+
+    @Test
     public void testOcsp_NoVerification() throws Exception {
         testOCSPWithClientResponder(OCSP_CLIENT_CERT_REVOKED_RESPONSE, () -> Assert
                 .assertEquals(HttpServletResponse.SC_OK, testOCSP(OCSP_SERVER_CERT_REVOKED_RESPONSE, false, false)));
